@@ -766,86 +766,96 @@ namespace lsp
 
         void art_delay::sync_delay(art_delay_t *ad)
         {
-            DelayAllocator *da = ad->pAllocator;
-            size_t channels    = (ad->bStereo) ? 2 : 1;
+            DelayAllocator * const da   = ad->pAllocator;
+            const size_t channels       = (ad->bStereo) ? 2 : 1;
 
-            if (da->idle())
+            size_t changes;
+
+            do
             {
-                if (ad->bOn)
+                if (da->idle())
                 {
-                    bool resize     = false;
+                    if (ad->bOn)
+                    {
+                        bool resize     = false;
 
-                    // Check that delay has to be resized
-                    for (size_t i=0; i < channels; ++i)
-                    {
-                        if ((ad->pCDelay[i] == NULL) || (ad->pCDelay[i]->max_delay() != nMaxDelay))
-                            resize      = true;
-                    }
-
-                    // Need to issue resize?
-                    if (resize)
-                    {
-                        da->set_size(nMaxDelay);
-                        pExecutor->submit(da);
-                    }
-                }
-                else
-                {
-                    // Estimate the garbage cleanup flag
-                    bool gc = false;
-                    for (size_t i=0; i < channels; ++i)
-                    {
-                        if ((ad->pGDelay[i] == NULL) && (ad->pCDelay[i] != NULL))
+                        // Check that delay has to be resized
+                        for (size_t i=0; i < channels; ++i)
                         {
-                            ad->pGDelay[i] = ad->pCDelay[i];
-                            ad->pCDelay[i] = NULL;
+                            if ((ad->pCDelay[i] == NULL) || (ad->pCDelay[i]->max_delay() != nMaxDelay))
+                                resize      = true;
                         }
 
-                        gc = gc || (ad->pGDelay[i] != NULL) || (ad->pPDelay[i] != NULL);
+                        // Need to issue resize?
+                        if (resize)
+                        {
+                            da->set_size(nMaxDelay);
+                            if (pExecutor->submit(da))
+                                ++changes;
+                        }
+                    }
+                    else
+                    {
+                        // Estimate the garbage cleanup flag
+                        bool gc = false;
+                        for (size_t i=0; i < channels; ++i)
+                        {
+                            if ((ad->pGDelay[i] == NULL) && (ad->pCDelay[i] != NULL))
+                            {
+                                ad->pGDelay[i] = ad->pCDelay[i];
+                                ad->pCDelay[i] = NULL;
+                            }
+
+                            gc = gc || (ad->pGDelay[i] != NULL) || (ad->pPDelay[i] != NULL);
+                        }
+
+                        // Need to clean the whole garbage ?
+                        if (gc)
+                        {
+                            da->set_size(-1);
+                            if (pExecutor->submit(da))
+                                ++changes;
+                        }
+                    }
+                }
+
+                if (da->completed())
+                {
+                    // Update delay
+                    bool gc = false;
+
+                    for (size_t i=0; i < channels; ++i)
+                    {
+                        // There is data to commit?
+                        if (ad->pPDelay[i] == NULL)
+                            continue;
+
+                        // Copy delay data if it is present
+                        if (ad->pCDelay[i] != NULL)
+                            ad->pPDelay[i]->copy(ad->pCDelay[i]);
+
+                        // Swap pointers
+                        ad->pGDelay[i] = ad->pCDelay[i];
+                        ad->pCDelay[i] = ad->pPDelay[i];
+                        ad->pPDelay[i] = NULL;
+
+                        // Update garbage flag
+                        gc = gc || (ad->pGDelay[i] != NULL);
                     }
 
-                    // Need to clean the whole garbage ?
+                    // Reset task state
+                    da->reset();
+
+                    // Need to clean garbage?
                     if (gc)
                     {
-                        da->set_size(-1);
-                        pExecutor->submit(da);
+                        da->set_size(nMaxDelay);
+                        if (pExecutor->submit(da))
+                            ++changes;
                     }
                 }
             }
-            else if (da->completed())
-            {
-                // Update delay
-                bool gc = false;
-
-                for (size_t i=0; i < channels; ++i)
-                {
-                    // There is data to commit?
-                    if (ad->pPDelay[i] == NULL)
-                        continue;
-
-                    // Copy delay data if it is present
-                    if (ad->pCDelay[i] != NULL)
-                        ad->pPDelay[i]->copy(ad->pCDelay[i]);
-
-                    // Swap pointers
-                    ad->pGDelay[i] = ad->pCDelay[i];
-                    ad->pCDelay[i] = ad->pPDelay[i];
-                    ad->pPDelay[i] = NULL;
-
-                    // Update garbage flag
-                    gc = gc || (ad->pGDelay[i] != NULL);
-                }
-
-                // Reset task state
-                da->reset();
-
-                // Need to clean garbage?
-                if (gc)
-                {
-                    da->set_size(nMaxDelay);
-                    pExecutor->submit(da);
-                }
-            }
+            while (changes > 0);
         }
 
         void art_delay::process_delay(art_delay_t *ad, float **out, const float * const *in, size_t samples, size_t off, size_t count)
