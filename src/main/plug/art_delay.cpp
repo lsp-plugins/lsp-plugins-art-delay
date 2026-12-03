@@ -845,6 +845,7 @@ namespace lsp
 
                     // Reset task state
                     da->reset();
+                    ++changes;
 
                     // Need to clean garbage?
                     if (gc)
